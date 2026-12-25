@@ -96,17 +96,18 @@ describe('BackupManager', () => {
       expect(backup.currentTime).to.be.at.least(writes - 1)
     })
 
-    it('should wait for a lock held by another connection and then complete', async () => {
+    it('should wait for a lock held by another connection and then complete', async function () {
+      this.timeout(10000)
       backupManager.sqliteBackupPagesPerStep = 10
       backupManager.sqliteBackupLockRetryDelayMs = 50
-      // Shorter than the lock so the backup step fails with SQLITE_BUSY instead of waiting it out
       await Database.sequelize.query('PRAGMA busy_timeout = 50')
 
       // Hold an exclusive lock from a second connection, e.g. a long write transaction
       const otherDb = new Sequelize({ dialect: 'sqlite', storage: Database.dbPath, logging: false })
       const transaction = await otherDb.transaction({ type: Sequelize.Transaction.TYPES.EXCLUSIVE })
       await otherDb.query('UPDATE progress SET currentTime = 100 WHERE id = 1', { transaction })
-      const releaseLock = new Promise((resolve) => setTimeout(resolve, 300)).then(() => transaction.commit())
+      // Release it once a backup step failed with SQLITE_BUSY, however long sqlite waits before that
+      const releaseLock = new Promise((resolve) => Logger.warn.callsFake(resolve)).then(() => transaction.commit())
 
       try {
         const backupPath = await backupManager.backupSqliteDb({ id: 'test' })
@@ -118,7 +119,7 @@ describe('BackupManager', () => {
         expect(backup.currentTime).to.equal(100)
         expect(Logger.warn.calledOnce).to.be.true
       } finally {
-        await releaseLock.catch(() => {})
+        if (!transaction.finished) await transaction.rollback()
         await otherDb.close()
       }
     })
