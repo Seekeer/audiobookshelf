@@ -335,14 +335,21 @@ class Auth {
 
       const refreshResponse = await this.tokenManager.handleRefreshToken(refreshToken, req, res)
       if (refreshResponse.error) {
-        return res.status(401).json({ error: refreshResponse.error })
+        // 401 makes clients discard the session, so only send it when the refresh token was rejected
+        return res.status(refreshResponse.isServerError ? 503 : 401).json({ error: refreshResponse.error })
       }
 
-      const userResponse = await this.getUserLoginResponsePayload(refreshResponse.user)
+      try {
+        const userResponse = await this.getUserLoginResponsePayload(refreshResponse.user)
 
-      userResponse.user.accessToken = refreshResponse.accessToken
-      userResponse.user.refreshToken = shouldReturnRefreshToken ? refreshResponse.refreshToken : null
-      res.json(userResponse)
+        userResponse.user.accessToken = refreshResponse.accessToken
+        userResponse.user.refreshToken = shouldReturnRefreshToken ? refreshResponse.refreshToken : null
+        res.json(userResponse)
+      } catch (error) {
+        // The rotated token is still accepted during the grace period so the client can retry
+        Logger.error(`[Auth] Failed to get user data after refreshing token`, error)
+        res.status(503).json({ error: 'Failed to refresh token' })
+      }
     })
 
     // openid strategy login route (this redirects to the configured openid login provider)

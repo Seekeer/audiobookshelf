@@ -72,6 +72,63 @@ describe('TokenManager', () => {
     })
   })
 
+  describe('handleRefreshToken', () => {
+    const user = { id: userId, username: 'testuser', isActive: true }
+    const req = { headers: {}, cookies: {}, secure: false, get: () => undefined }
+    const res = { cookie: () => {} }
+    let refreshToken
+    let sessionModel
+
+    beforeEach(() => {
+      refreshToken = tokenManager.generateRefreshToken(user)
+      sessionModel = {
+        findOne: sinon.stub().resolves({ id: 'session-1', userId, refreshToken, expiresAt: new Date(Date.now() + 60000) }),
+        update: sinon.stub().resolves([1])
+      }
+      sinon.stub(Database, 'sessionModel').get(() => sessionModel)
+      sinon.stub(Database, 'userModel').get(() => ({ getUserById: sinon.stub().resolves(user) }))
+    })
+
+    it('returns rotated tokens for a valid refresh token', async () => {
+      const result = await tokenManager.handleRefreshToken(refreshToken, req, res)
+
+      expect(result.error).to.be.undefined
+      expect(result.refreshToken).to.not.equal(refreshToken)
+      expect(result.accessToken).to.be.a('string')
+    })
+
+    it('reports a database error as a server error so clients keep the session', async () => {
+      sessionModel.findOne.rejects(new Error('SQLITE_BUSY: database is locked'))
+
+      const result = await tokenManager.handleRefreshToken(refreshToken, req, res)
+
+      expect(result).to.deep.equal({ error: 'Failed to refresh token', isServerError: true })
+    })
+
+    it('rejects an unknown refresh token', async () => {
+      sessionModel.findOne.resolves(null)
+
+      const result = await tokenManager.handleRefreshToken(refreshToken, req, res)
+
+      expect(result).to.deep.equal({ error: 'Invalid refresh token' })
+    })
+
+    it('rejects a malformed refresh token', async () => {
+      const result = await tokenManager.handleRefreshToken('not-a-jwt', req, res)
+
+      expect(result).to.deep.equal({ error: 'Invalid refresh token' })
+    })
+
+    it('rejects the refresh token when the session is deleted during rotation', async () => {
+      sessionModel.update.resolves([0])
+      sessionModel.findOne.onSecondCall().resolves(null)
+
+      const result = await tokenManager.handleRefreshToken(refreshToken, req, res)
+
+      expect(result).to.deep.equal({ error: 'Invalid refresh token' })
+    })
+  })
+
   describe('invalidateJwtSessionsForUser', () => {
     const targetUser = { id: userId, username: 'testuser' }
     const currentSession = {

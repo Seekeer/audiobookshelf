@@ -183,7 +183,7 @@ class TokenManager {
    * @param {import('express').Request} req
    * @param {import('express').Response} res
    * @param {boolean} gracePeriod - whether to use the grace period
-   * @returns {Promise<{ accessToken:string, refreshToken:string }>}
+   * @returns {Promise<{ accessToken:string, refreshToken:string }|null>} null if the session was deleted in the meantime
    */
   async rotateTokensForSession(session, user, req, res, gracePeriod = true) {
     const previousRefreshToken = session.refreshToken
@@ -224,6 +224,10 @@ class TokenManager {
       Logger.debug(`[TokenManager] Race condition in rotateTokensForSession for user ${user.id}, getting new token`)
 
       const updatedSession = await Database.sessionModel.findOne({ where: { id: session.id } })
+      if (!updatedSession) {
+        Logger.info(`[TokenManager] Session for user ${user.id} was deleted while rotating tokens`)
+        return null
+      }
 
       newRefreshToken = updatedSession.refreshToken
       session.refreshToken = updatedSession.refreshToken
@@ -311,10 +315,13 @@ class TokenManager {
   /**
    * Handle refresh token
    *
+   * Clients log the user out when the refresh token is rejected (401), so a failure that says nothing about
+   * the token (e.g. the database is locked) must set isServerError for the client to keep its session and retry.
+   *
    * @param {string} refreshToken
    * @param {import('express').Request} req
    * @param {import('express').Response} res
-   * @returns {Promise<{ accessToken?:string, refreshToken?:string, user?:import('../models/User'), error?:string }>}
+   * @returns {Promise<{ accessToken?:string, refreshToken?:string, user?:import('../models/User'), error?:string, isServerError?:boolean }>}
    */
   async handleRefreshToken(refreshToken, req, res) {
     try {
@@ -388,6 +395,11 @@ class TokenManager {
       }
 
       const newTokens = await this.rotateTokensForSession(session, user, req, res)
+      if (!newTokens) {
+        return {
+          error: 'Invalid refresh token'
+        }
+      }
       return {
         accessToken: newTokens.accessToken,
         refreshToken: newTokens.refreshToken,
@@ -418,7 +430,8 @@ class TokenManager {
       } else {
         Logger.error(`[TokenManager] Refresh token error: ${error.message}`)
         return {
-          error: 'Invalid refresh token'
+          error: 'Failed to refresh token',
+          isServerError: true
         }
       }
     }
@@ -448,20 +461,21 @@ class TokenManager {
       })
       if (currentSession) {
         const newTokens = await this.rotateTokensForSession(currentSession, user, req, res, false)
+        if (newTokens) {
+          // Invalidate all sessions for the user except the current one
+          await Database.sessionModel.destroy({
+            where: {
+              id: {
+                [Op.ne]: currentSession.id
+              },
+              userId: user.id
+            }
+          })
 
-        // Invalidate all sessions for the user except the current one
-        await Database.sessionModel.destroy({
-          where: {
-            id: {
-              [Op.ne]: currentSession.id
-            },
-            userId: user.id
+          return {
+            accessToken: newTokens.accessToken,
+            refreshToken: newTokens.refreshToken
           }
-        })
-
-        return {
-          accessToken: newTokens.accessToken,
-          refreshToken: newTokens.refreshToken
         }
       } else {
         Logger.error(`[TokenManager] No session found to rotate tokens`)
