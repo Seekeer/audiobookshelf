@@ -393,7 +393,8 @@ const StreamZip = function (config) {
           return callback(err);
         }
         const offset = dataOffset(entry);
-        let entryStream = new EntryDataReaderStream(fd, offset, entry.compressedSize);
+        const readerStream = new EntryDataReaderStream(fd, offset, entry.compressedSize);
+        let entryStream = readerStream;
         if (entry.method === consts.STORED) {
           // nothing to do
         } else if (entry.method === consts.DEFLATED) {
@@ -405,6 +406,13 @@ const StreamZip = function (config) {
           entryStream = entryStream.pipe(
             new EntryVerifyStream(entryStream, entry.crc, entry.size)
           );
+        }
+        if (entryStream !== readerStream) {
+          // audiobookshelf: pipe() does not forward errors, so a failed read of the archive was an unhandled
+          // error event that exits the process. Also stop reading once the returned stream is closed.
+          const outputStream = entryStream;
+          readerStream.on('error', (err) => outputStream.destroy(err));
+          outputStream.on('close', () => readerStream.destroy());
         }
         callback(null, entryStream);
       },
@@ -507,15 +515,23 @@ const StreamZip = function (config) {
         });
         fs.open(outPath, 'w', (err, fdFile) => {
           if (err) {
+            // audiobookshelf: nothing will read the entry, so stop it before the archive is closed
+            stm.destroy();
             return callback(err);
           }
           if (errThrown) {
-            fs.close(fd, () => {
+            fs.close(fdFile, () => {
               callback(errThrown);
             });
             return;
           }
           fsStm = fs.createWriteStream(outPath, { fd: fdFile });
+          // audiobookshelf: e.g. disk full
+          fsStm.on('error', (err) => {
+            errThrown = err;
+            stm.destroy();
+            callback(err);
+          });
           fsStm.on('finish', () => {
             that.emit('extract', entry, outPath);
             if (!errThrown) {
