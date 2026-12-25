@@ -382,6 +382,9 @@ class Server {
     app.disable('x-powered-by')
 
     this.server = http.createServer(app)
+    // Node aborts requests that take longer than 5 minutes to receive (408), which breaks large uploads on slow connections.
+    // headersTimeout still limits clients that never finish sending their headers.
+    this.server.requestTimeout = Math.max(0, parseInt(process.env.SERVER_REQUEST_TIMEOUT) || 0)
 
     // Skip body parsing for internal-api routes so Next.js receives the unread request stream
     router.use(/^(?!\/internal-api).*/, express.urlencoded({ extended: true, limit: '5mb' }), express.json({ limit: '10mb' }))
