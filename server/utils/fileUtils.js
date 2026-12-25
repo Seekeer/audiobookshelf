@@ -2,6 +2,7 @@ const axios = require('axios')
 const Path = require('path')
 const ssrfFilter = require('ssrf-req-filter')
 const exec = require('child_process').exec
+const { pipeline } = require('stream')
 const fs = require('../libs/fsExtra')
 const rra = require('../libs/recursiveReaddirAsync')
 const Logger = require('../Logger')
@@ -331,7 +332,6 @@ module.exports.downloadFile = (url, filepath, contentTypeFilter = null) => {
 
         // Write to filepath
         const writer = fs.createWriteStream(filepath)
-        response.data.pipe(writer)
 
         let lastProgress = 0
         response.data.on('data', (chunk) => {
@@ -343,8 +343,14 @@ module.exports.downloadFile = (url, filepath, contentTypeFilter = null) => {
           }
         })
 
-        writer.on('finish', resolve)
-        writer.on('error', reject)
+        // pipeline also fails when the connection is lost mid-download, piping alone would never settle
+        pipeline(response.data, writer, (error) => {
+          if (!error) return resolve()
+          Logger.error(`[fileUtils] Download of "${filepath}" was interrupted after ${downloadedSize}/${totalSize || 'unknown'} bytes`, error.message)
+          fs.remove(filepath)
+            .catch((removeError) => Logger.error(`[fileUtils] Failed to remove partial file "${filepath}"`, removeError))
+            .finally(() => reject(error))
+        })
       })
       .catch((err) => {
         Logger.error(`[fileUtils] Failed to download file "${filepath}"`, err)
